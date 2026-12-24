@@ -56,7 +56,7 @@ const members = [
   { name:'小林 悠', email:'kobayashi@example.com', role:'lead', areas:'横浜', status:'招待中' },
 ];
 Object.assign(state,{
-  selectedMember:0, templateDraft:false, templatePublished:false, templateEditing:null, publishedTemplateCategories:{},
+  selectedMember:0, templateDraft:false, templateEditing:null, publishedTemplateCategories:{},
   customFields:structuredClone([...constructionCustomFields,...manufacturingCustomFields]), customFieldDrafts:{},
   publishedCustomFields:{
     ...Object.fromEntries([constructionTemplateLabel+' v'+state.constructionVersion,'内装工事 v2','内装工事 v3','設備更新 v1']
@@ -64,16 +64,58 @@ Object.assign(state,{
     ['製造工程 v'+state.templateVersion]:structuredClone(manufacturingCustomFields),
   },
   publishedConstructionRows:structuredClone(constructionRows),
+  publishedManufacturingRows:structuredClone(factoryRows),
   mailSettings:{ name:'工程計画 日程調整', address:'schedule@example.com', reply:'schedule@example.com', subject:'【日程確認】{{案件名}}／{{工種}}' },
   usageUsed:247, usageLimit:300, usageAdded:false, usagePeriod:'2026/12',
   calendarMode:'default', importFile:'', templateFiles:{ manufacturing:'', construction:'' }, bulkApplied:false,
 });
 const steps = (items, current) => '<div class="steps">' + items.map((label,index)=>'<span class="step'+(index===current?' current':'')+'"><b>'+(index+1)+'</b>'+esc(label)+'</span>').join('')+'</div>';
-const templateLabel = () => state.templateIndustry === 'manufacturing' ? '製造工程' : constructionTemplateLabel;
-const templateRows = () => state.templateIndustry === 'manufacturing' ? factoryRows : constructionRows;
-const templateDeps = () => state.templateIndustry === 'manufacturing' ? dependencyRows.manufacturing : constructionDependencies;
+const additionalTemplates = new Map();
+const activeAdditionalTemplate = () => additionalTemplates.get(state.templateIndustry);
+const templateLabel = () => activeAdditionalTemplate()?.name ??
+  (state.templateIndustry === 'manufacturing' ? '製造工程' : constructionTemplateLabel);
+const templateRows = () => activeAdditionalTemplate()?.rows ??
+  (state.templateIndustry === 'manufacturing' ? factoryRows : constructionRows);
+const templateDeps = () => activeAdditionalTemplate()?.dependencies ??
+  (state.templateIndustry === 'manufacturing' ? dependencyRows.manufacturing : constructionDependencies);
 const currentCustomFields = () => state.customFields.filter(item=>item.industry===state.templateIndustry);
 const fieldsForTemplate = template => state.publishedCustomFields[template] ?? [];
+
+function templateChoices() {
+  return [['construction',constructionTemplateLabel],['manufacturing','製造工程'],
+    ...Array.from(additionalTemplates,([key,template])=>[key,template.name])];
+}
+
+function availableProjectTemplates() {
+  const options = [constructionTemplateLabel+' v'+state.constructionVersion,'製造工程 v'+state.templateVersion,'設備更新 v1'];
+  for (const template of additionalTemplates.values()) {
+    const latest = template.versions.at(-1);
+    if (latest) options.push(template.name+' v'+latest.version);
+  }
+  return options;
+}
+
+function additionalTemplateVersion(label) {
+  for (const template of additionalTemplates.values()) {
+    const version = template.versions.find(version=>template.name+' v'+version.version === label);
+    if (version) return version;
+  }
+}
+
+function templateCopySource(key) {
+  const additional = additionalTemplates.get(key);
+  if (additional) {
+    const latest = additional.versions.at(-1);
+    return {rows:latest?.rows ?? additional.rows, dependencies:latest?.dependencies ?? additional.dependencies,
+      fields:latest ? fieldsForTemplate(additional.name+' v'+latest.version) : state.customFields.filter(field=>field.industry === key),
+      nextTaskIndex:additional.nextTaskIndex};
+  }
+  if (key === 'construction') return {rows:state.publishedConstructionRows, dependencies:constructionDependencies,
+    fields:fieldsForTemplate(constructionTemplateLabel+' v'+state.constructionVersion)};
+  if (key === 'manufacturing') return {rows:state.publishedManufacturingRows, dependencies:dependencyRows.manufacturing,
+    fields:fieldsForTemplate('製造工程 v'+state.templateVersion)};
+}
+
 const customOptions = entry => [...new Set(entry.options.split(/[,、]/).map(option=>option.trim()).filter(Boolean))];
 const numberPattern = '[0-9]+([.][0-9]+)?|[.][0-9]+';
 
@@ -117,53 +159,69 @@ function customFieldSettings() {
     table(['表示名','識別子','入力形式','必須','グループ','幅','表示順','編集'],rows)+'</div>';
 }
 
-function constructionSchedule(rows, projectStart) {
-  const isRest = date=>Boolean(state.restDates[fullDate(date)]);
+const isTemplateRestDay = date=>Boolean(state.restDates[fullDate(date)]);
+
+function constructionSchedule(rows, projectStart, dependencies = constructionDependencies) {
+  const isRest = isTemplateRestDay;
   let first = projectStart;
   while (isRest(first)) first++;
-  const tasks = rows.map(({id,category,name,duration,startOffset,skill})=>{
+  const tasks = rows.map(({id,category,name,duration,startOffset = 0,skill})=>{
     const start = advanceWorkdays(first,startOffset,isRest);
     const end = advanceWorkdays(start,duration-1,isRest);
     return {id,templateTaskId:id,category,name,start,end,baseStart:start,baseEnd:end,workDays:duration,
       supplierSkill:skill==='—' ? '' : skill.trim(),status:'計画',assignee:'',actualStart:null,actualEnd:null,forecast:null,locked:false};
   });
-  const error = recalculateTaskDates(tasks,{start:fullDate(projectStart),dependencies:constructionDependencies},false,isRest);
+  const error = recalculateTaskDates(tasks,{start:fullDate(projectStart),dependencies},false,isRest);
   if (error) return {error};
   for (const task of tasks) Object.assign(task,{baseStart:task.start,baseEnd:task.end});
   return {tasks};
 }
 
 function templates() {
+  const additional = activeAdditionalTemplate();
   const factory = state.templateIndustry === 'manufacturing';
   const title = templateLabel();
-  const version = factory ? state.templateVersion : state.constructionVersion;
+  const version = additional ? additional.versions.length : factory ? state.templateVersion : state.constructionVersion;
+  const hasDraft = (additional ? additional.dirty : state.templateDraft) || state.customFieldDrafts[state.templateIndustry];
+  const draftStatus = hasDraft ? p('下書き','orange') : p('公開中','green');
+  const rows = templateRows();
   let content;
   if (state.templateTab === 'dependencies') {
-    const dependencies = templateDeps();
-    const labels = new Map(templateRows().map(({id,name})=>[id,id+' '+name]));
-    content = table(['前置工程','後続工程','待機日数（稼働日）'],dependencies.map(([prev,next,wait])=>
-      row([esc(labels.get(prev) ?? prev),esc(labels.get(next) ?? next),wait+' 日'])));
+    const labels = new Map(rows.map(({id,name})=>[id,id+' '+name]));
+    const dependencyRows = templateDeps().map(([prev,next,wait],index)=>{
+      const values = [esc(labels.get(prev) ?? prev),esc(labels.get(next) ?? next),wait+' 日'];
+      if (additional) values.push(actions(button('編集','edit-template-dependency','small',index),
+        button('削除','remove-template-dependency','small danger',index)));
+      return row(values);
+    });
+    content = (additional ? '<div class="pad">'+button('＋ 前後関係を追加','edit-template-dependency','small','',rows.length<2)+'</div>' : '')+
+      (dependencyRows.length ? table(['前置工程','後続工程','待機日数（稼働日）',...(additional ? ['修正'] : [])],dependencyRows) :
+        '<p class="pad muted">前後関係はありません。</p>');
   } else if (state.templateTab === 'custom') {
     content = customFieldSettings();
   } else if (state.templateTab === 'versions') {
-    const projectUsing = number=>allProjects.find(project=>project.template===title+' v'+number)?.title ?? '—';
-    content = table(['バージョン','状態','利用中の案件','操作'],[
-      row(['v'+version,p('公開中','green'),esc(factory ? '品川 組立ライン更新' : projectUsing(version)),button('アップグレード差分','upgrade-template','small')]),
-      row(['v'+(version-1),p('過去版'),esc(factory ? '川崎 計測設備導入' : projectUsing(version-1)),'閲覧のみ']),
+    const projectUsing = number=>allProjects.filter(project=>project.template===title+' v'+number).map(projectReference).join('、') || '—';
+    if (additional) {
+      const versions = [...additional.versions].reverse().map(entry=>row(['v'+entry.version,
+        entry.version===version ? p('公開中','green') : p('過去版'),esc(projectUsing(entry.version)),esc(entry.notes || '—')]));
+      content = versions.length ? table(['バージョン','状態','利用中の案件','変更メモ'],versions) :
+        '<p class="pad muted">公開済みのバージョンはありません。</p>';
+    } else content = table(['バージョン','状態','利用中の案件','操作'],[
+      row(['v'+version,p('公開中','green'),esc(factory ? projectReferenceById('b','品川 組立ライン更新') : projectUsing(version)),button('アップグレード差分','upgrade-template','small')]),
+      row(['v'+(version-1),p('過去版'),esc(factory ? projectReferenceById('e','川崎 計測設備導入') : projectUsing(version-1)),'閲覧のみ']),
     ]);
   } else {
-    content = table(['分類','工程番号','工程名','標準工期',...(factory ? [] : ['着工オフセット']), '協力会社の工種要件','修正'],
-      templateRows().map(({id,category,name,duration,startOffset,skill})=>
-        row([esc(category),id,esc(name),duration+' 日',...(factory ? [] : [startOffset+' 日']),
-          esc(skill),button('編集','edit-template-task','small',id)])));
+    content = (additional ? '<div class="pad">'+button('＋ 工程を追加','edit-template-task','small')+'</div>' : '')+
+      (rows.length ? table(['分類','工程番号','工程名','標準工期',...(factory ? [] : ['着工オフセット']), '協力会社の工種要件','修正'],
+        rows.map(({id,category,name,duration,startOffset,skill})=>
+          row([esc(category),esc(id),esc(name),duration+' 日',...(factory ? [] : [(startOffset ?? 0)+' 日']),
+            esc(skill),actions(button('編集','edit-template-task','small',id),
+              additional ? button('削除','remove-template-task','small danger',id) : '')]))) :
+        '<p class="pad muted">工程がありません。「＋ 工程を追加」から登録してください。</p>');
   }
   const file = state.templateFiles[state.templateIndustry];
-  const importStep = steps(['Excel を準備','取込プレビュー','試算・公開'],state.templateStep);
-  const hasDraft = state.templateDraft || state.customFieldDrafts[state.templateIndustry];
-  const draftStatus = hasDraft ? p('下書き','orange') : state.templatePublished ? p('公開済み','green') : p('公開中','green');
-  return heading('工程テンプレート','業種ごとの分類、工程、依存関係、待機日数を設定',button('Excel テンプレート','template-book','primary')) +
-    '<div class="stack"><div class="toolbar">'+select('industry',[['construction',constructionTemplateLabel],['manufacturing','製造工程']],state.templateIndustry,'data-change="industry" aria-label="工程テンプレート"')+
-    draftStatus + button('現行版を確認','template-book','small','current') + '<div class="push">'+importStep+'</div></div>'+
+  const importStep = additional ? '' : '<div class="push">'+steps(['Excel を準備','取込プレビュー','試算・公開'],state.templateStep)+'</div>';
+  const importCard = additional ? '' :
     '<div class="card pad stack"><div class="actions"><label class="field"><span class="label">Excel ファイル（.xlsx）</span><input type="file" accept=".xlsx" data-file="template" aria-label="工程テンプレート Excel"></label>'+
     button('正常なサンプル','template-sample','small','clean')+button('エラーのサンプル','template-sample','small','error')+'</div>'+
     '<p class="muted">「工程一覧」の「分類」は必須です。分類ごとに同じ名前を入力してください。</p>'+
@@ -171,9 +229,17 @@ function templates() {
     (state.templateStep===1 ? state.templateError ?
       notice('工程一覧 · 4 行「分類」：分類を入力してください。','red',button('修正済みの例を読み込む','template-sample','small','clean'))+
       notice('前後関係 · 5 行「後続工程」：循環依存を検出しました。','red') :
-      notice('検証済み。追加 1、変更 2、削除 0。既存案件は選択済みの版を維持します。','green',button('下書きに取り込む','import-template','primary')) : '')+'</div>'+
-    panel(title+' · v'+version, '<div class="pad">'+tabs([['tasks','工程一覧'],['dependencies','前後関係'],['custom','カスタム項目'],['versions','バージョン']],state.templateTab,'template-tab')+'</div>'+content,
-      actions(button('試算プレビュー','template-forecast','small'),button('新版を公開','publish-template','primary small','',!hasDraft)))+'</div>';
+      notice('検証済み。追加 1、変更 2、削除 0。既存案件は選択済みの版を維持します。','green',button('下書きに取り込む','import-template','primary')) : '')+'</div>';
+  const controls = actions(additional ? '' : button('Excel テンプレート','template-book'),
+    button('＋ 新規テンプレート','new-template','primary'));
+  return heading('工程テンプレート','業種ごとの分類、工程、依存関係、待機日数を設定',controls) +
+    '<div class="stack"><div class="toolbar">'+select('industry',templateChoices(),state.templateIndustry,'data-change="industry" aria-label="工程テンプレート"')+
+    draftStatus + (additional ? '' : button('現行版を確認','template-book','small','current')) + importStep+'</div>'+
+    importCard +
+    panel(title+(version ? ' · v'+version : ''), '<div class="pad">'+
+      tabs([['tasks','工程一覧'],['dependencies','前後関係'],['custom','カスタム項目'],['versions','バージョン']],state.templateTab,'template-tab')+'</div>'+content,
+      actions(button('試算プレビュー','template-forecast','small','',!rows.length),
+        button(version ? '新版を公開' : '初版を公開','publish-template','primary small','',!hasDraft || !rows.length)))+'</div>';
 }
 
 function showWorkbook(kind) {
@@ -210,7 +276,7 @@ function imports() {
     button('正常なサンプル','bulk-sample','small','clean')+button('エラーのサンプル','bulk-sample','small','error')+
     '</div>'+(state.importFile ? '<p>'+esc(state.importFile)+'</p>' : '')+'</div>'+
     (state.importStep===0 ? '<div class="card empty">Excel を選択するか、サンプルで検証画面を確認できます。</div>' :
-      state.importStep===2 ? notice('サンプル設定を適用しました。稼働日変更の影響を東京オフィス改装で確認できます。','green',link('工程表','schedule','small')) :
+      state.importStep===2 ? notice('サンプル設定を適用しました。稼働日変更の影響を '+projectReferenceById('a','東京オフィス改装')+' で確認できます。','green',link('工程表','schedule','small')) :
       '<div class="stack">'+(clean ? notice('検証済み · 追加 1 / 更新 2','green',button('一括適用を確認','bulk-review','primary small')) :
         notice('2 件のエラーがあります。ブック全体の適用は保留です。','red'))+
       panel('取込プレビュー · '+descriptions[state.importTab],'<div class="pad">'+
@@ -263,6 +329,7 @@ function memberSettings() {
 
 function mailSettings() {
   const settings = state.mailSettings;
+  const sampleProject = allProjects.find(project=>project.id === 'a');
   return heading('メール設定','日程確認メールの差出人と文面')+
     '<div class="split equal">'+panel('送信元とテンプレート',
       '<form class="pad stack" data-form="mail-settings"><div class="form-grid">'+
@@ -273,8 +340,9 @@ function mailSettings() {
       field('本文テンプレート','<textarea name="body">'+esc(settings.body || '{{協力会社名}} ご担当者様\n{{案件名}} の {{工種}} について、{{作業期間}} のご都合をお知らせください。')+'</textarea>',true)+
       '</div><div class="actions"><button class="btn primary" type="submit">設定を保存</button>'+button('送信テスト','test-mail')+'</div></form>')+
     panel('プレビュー','<div class="pad stack">'+notice('送信ドメイン　確認済み（サンプル）','green')+
-      '<dl class="detail-grid">'+pair('差出人',settings.name)+pair('返信先',settings.reply)+'</dl>'+
-      '<div class="mail-body">'+esc(settings.subject.replaceAll('{{案件名}}','東京オフィス改装').replaceAll('{{工種}}','電気工事'))+
+      '<dl class="detail-grid">'+pair('案件',projectReferenceById('a','東京オフィス改装'))+
+      pair('差出人',settings.name)+pair('返信先',settings.reply)+'</dl>'+
+      '<div class="mail-body">'+esc(settings.subject.replaceAll('{{案件名}}',sampleProject?.title ?? '東京オフィス改装').replaceAll('{{工種}}','電気工事'))+
       '\n\n東都電設 ご担当者様\n作業期間をご確認のうえ、このメールへご返信ください。</div></div>')+'</div>';
 }
 
@@ -284,9 +352,9 @@ function usage() {
   const limit = current ? state.usageLimit : 300;
   const percent = Math.round(100 * used / limit);
   const accountRows = [
-    ['2026/12/11 09:30','REQ-0247','東京オフィス改装','工期と協力会社','交付済み',1],
-    ['2026/12/11 09:28','REQ-0246','東京オフィス改装','再試行','失敗',0],
-    ['2026/12/10 16:10','REQ-0245','品川 組立ライン更新','協力会社のみ','交付済み',1],
+    ['2026/12/11 09:30','REQ-0247',projectReferenceById('a','東京オフィス改装'),'工期と協力会社','交付済み',1],
+    ['2026/12/11 09:28','REQ-0246',projectReferenceById('a','東京オフィス改装'),'再試行','失敗',0],
+    ['2026/12/10 16:10','REQ-0245',projectReferenceById('b','品川 組立ライン更新'),'協力会社のみ','交付済み',1],
   ];
   const billingRows = [
     ['2026/12','企業プラン（20 アカウント）',30000,'明細準備中'],

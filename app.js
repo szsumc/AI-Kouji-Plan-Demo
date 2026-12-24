@@ -107,7 +107,7 @@ function render() {
   const avatar = currentLoginMember()?.name.slice(0,1) ?? '？';
   $('#topbar').innerHTML = '<button class="btn mobile-menu" id="menu-toggle" type="button" data-action="menu" aria-expanded="'+state.menu+'" aria-controls="navigation" aria-label="メニュー">☰</button>'+
     '<div class="crumbs"><span class="desktop-only">工程計画</span><span class="desktop-only">›</span>'+
-    (projectRoutes.has(route)?'<a href="#projects">案件</a><span>›</span><strong>'+esc(currentProject().title)+'</strong>':'<strong>'+labels[route]+'</strong>')+'</div>'+
+    (projectRoutes.has(route)?'<a href="#projects">案件</a><span>›</span><strong>'+esc(projectReference(currentProject()))+'</strong>':'<strong>'+labels[route]+'</strong>')+'</div>'+
     '<div class="top-actions">'+p('画面確認用')+button(roleFull[state.role],'roles','small')+
     '<button class="avatar" type="button" data-action="account-profile" aria-label="アカウント情報">'+esc(avatar)+'</button></div>';
   $('#workspace').innerHTML = renderers[route]();
@@ -192,19 +192,11 @@ function setRole(role) {
   toast(roleFull[role]+'の表示に切り替えました。');
 }
 function applyReschedule() {
-  if (state.project==='b') {
-    const task = currentTasks().find((item)=>item.id==='D');
-    setPlanDates(task,10,11);
-  } else {
-    const task = currentTasks().find((item)=>item.id==='07');
-    if (task) setPlanDates(task,9,13);
-    const inspection = currentTasks().find((item)=>item.id==='14');
-    if (inspection) { inspection.start=14;inspection.end=16; }
-    const request = requests.find(item=>item.id==='C01' && item.projectId===state.project);
-    if (request) Object.assign(request,{days:'2026/12/16 – 2026/12/20',status:'再確認が必要',released:false,mail:'未送信'});
-  }
-  state.updated = true;
-  show('サンプルの現在計画を更新しました。');
+  const draft = state.rescheduleDraft;
+  if (!canOperate() || !draft) return;
+  state.rescheduleDraft = undefined;
+  draftHistory().push(draft);
+  openGeneratedDraft(draft,'plan');
 }
 const clickActions = {
   'account-profile':showAccountProfile,
@@ -238,7 +230,7 @@ const clickActions = {
   'project-delete'(id) {
     const project=allProjects.find(item=>item.id===id);
     if (!project || !canOperate()) return;
-    showDialog('案件を削除','<div class="stack"><p>'+esc(project.title)+'</p>'+
+    showDialog('案件を削除','<div class="stack"><p>'+esc(projectReference(project))+'</p>'+
       notice('この案件と関連する工程・割当案・日程確認データを削除します。削除したデータは元に戻せません。','red')+
       '<p id="delete-email-help">削除するには、ログイン中のメールアドレス（'+esc(currentLoginEmail())+'）を入力してください。</p>'+
       field('メールアドレス','<input type="email" name="confirmationEmail" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="delete-email-help form-error">')+
@@ -299,11 +291,15 @@ const clickActions = {
     const task=currentTask();
     const plan=mode==='plan';
     if (!task || (plan ? !canOperate() : !canRecordActual(task))) return;
-    showDialog(plan?'計画日程を調整':'実績を登録','<p>'+esc(task.name)+'</p><div class="form-grid">'+
-      field(plan?'開始日':'実績開始日','<input type="date" name="start" value="'+attr(plan?task.start:task.actualStart)+'"'+(plan?' required':'')+'>')+
-      field(plan?'終了日':'実績終了日','<input type="date" name="end" value="'+attr(plan?task.end:task.actualEnd)+'"'+(plan?' required':'')+'>')+
-      (!plan?field('完了見込日','<input type="date" name="forecast" value="'+attr(task.forecast)+'">'):'')+
-      '</div><p class="muted" id="form-error"></p>','保存する',plan?'edit-plan':'edit-actual');
+    if (plan) {
+      clickActions['draft-task-edit'](task.id);
+      return;
+    }
+    showDialog('実績を登録','<p>'+esc(task.name)+'</p><div class="form-grid">'+
+      field('実績開始日','<input type="date" name="start" value="'+attr(task.actualStart)+'">')+
+      field('実績終了日','<input type="date" name="end" value="'+attr(task.actualEnd)+'">')+
+      field('完了見込日','<input type="date" name="forecast" value="'+attr(task.forecast)+'">')+
+      '</div><p class="muted" id="form-error"></p>','保存する','edit-actual');
   },
   'assign-task'() {
     const task=currentTask();
@@ -336,8 +332,9 @@ const clickActions = {
   },
   'lock-assignment'() {
     const item = activeAssignment();
-    if (!item?.requiresSupplier) return;
-    item.locked=!item.locked;
+    if (!canOperate() || !item?.requiresSupplier) return;
+    const assignment = editableDraft().assignments.find(assignment=>assignment.id === item.id);
+    assignment.locked = !assignment.locked;
     render();
   },
   'replace-assignment'() {
@@ -382,6 +379,14 @@ const clickActions = {
     showDialog('作業評価を登録','<div class="form-grid">'+field('品質',rating('quality'))+field('納期遵守',rating('time'))+
       field('連絡',rating('communication'))+field('案件','<input name="project" required>')+'</div>','評価を保存','review');
   },
+  'new-template'() {
+    if (!isAdmin()) return;
+    showDialog('新規テンプレート','<div class="form-grid">'+
+      field('テンプレート名','<input name="name" maxlength="60" required placeholder="例：設備更新工事">',true)+
+      field('作成方法',select('source',[['','空白から作成'],
+        ...templateChoices().map(([key,name])=>[key,name+' をコピー'])],''),true)+
+      '<p class="form-error full" id="form-error" role="alert"></p></div>','下書きを作成','new-template');
+  },
   'template-book'() {showWorkbook('template');},
   'bulk-book'() {showWorkbook('bulk');},
   'template-sample'(mode) {fileScenario('template',mode);},
@@ -390,6 +395,13 @@ const clickActions = {
   'import-tab'(value) {state.importTab=value;render();},
   'import-template'() {state.templateStep=2;state.templateDraft=true;show('Excel を下書きへ取り込みました。');},
   'template-forecast'() {
+    const additional = activeAdditionalTemplate();
+    if (additional) {
+      if (!isAdmin() || !additional.rows.length) return;
+      showDialog('試算条件',field('試算用の着工日','<input name="start" type="date" value="2026-12-07" required>')+
+        '<p class="form-error" id="form-error" role="alert"></p>','試算する','preview-custom-template');
+      return;
+    }
     const factory=state.templateIndustry==='manufacturing';
     const dates = [
       ['—','2026/12/07–2026/12/09'], ['A','2026/12/10–2026/12/14'],
@@ -412,23 +424,56 @@ const clickActions = {
     if (factory) $('#modal a').addEventListener('click',()=>{closeDialog();state.view='gantt';clickActions['open-project']('b');});
   },
   'publish-template'() {
-    showDialog('テンプレート新版を公開','<div class="stack">'+notice('新規案件で選択できる版を更新します。既存案件は現在の版を使用します。','blue')+
-      field('変更メモ','<textarea name="notes" placeholder="例：前後関係を更新"></textarea>')+'</div>','新版を公開','publish-template');
+    if (!isAdmin()) return;
+    const additional = activeAdditionalTemplate();
+    const label = additional && !additional.versions.length ? '初版を公開' : '新版を公開';
+    showDialog('テンプレートを公開','<div class="stack">'+notice('新規案件で選択できる版を更新します。既存案件は現在の版を使用します。','blue')+
+      field('変更メモ','<textarea name="notes" placeholder="例：前後関係を更新"></textarea>')+
+      '<p class="form-error" id="form-error" role="alert"></p></div>',label,'publish-template');
   },
   'edit-template-task'(id) {
-    const task=templateRows().find((item)=>item.id===id);
+    if (!isAdmin()) return;
+    const adding = !id && activeAdditionalTemplate();
+    const task = adding ? {category:'',name:'',duration:1,startOffset:0,skill:''} : templateRows().find(item=>item.id===id);
     if (!task) {
       toast('工程が見つかりません。テンプレートを開き直してください。');
       return;
     }
     const {category,name,duration,startOffset,skill}=task;
     state.templateEditing=id;
-    showDialog('下書き工程 '+id,'<div class="form-grid">'+
+    showDialog(adding ? '工程を追加' : '下書き工程 '+id,'<div class="form-grid">'+
       field('分類（必須）','<input name="category" required pattern=".*\\S.*" value="'+esc(category)+'">')+
       field('工程名','<input name="title" required value="'+esc(name)+'">')+
       field('標準工期','<input type="number" name="duration" min="1" step="1" required value="'+duration+'">')+
       (startOffset == null ? '' : field('着工オフセット（稼働日）','<input type="number" name="startOffset" min="0" step="1" required value="'+startOffset+'">'))+
-      field('協力会社の工種要件','<input name="skill" value="'+esc(skill)+'">',true)+'</div>','下書きに保存','edit-template-task');
+      field('協力会社の工種要件（不要なら空欄）','<input name="skill" value="'+esc(skill==='—' ? '' : skill)+'">',true)+
+      '<p class="form-error full" id="form-error" role="alert"></p></div>','下書きに保存','edit-template-task');
+  },
+  'remove-template-task'(id) {
+    const template = activeAdditionalTemplate();
+    const task = template?.rows.find(task=>task.id===id);
+    if (!isAdmin() || !task) return;
+    showDialog('下書き工程を削除',notice(task.id+' '+task.name+' と、この工程の前後関係を下書きから削除します。')+
+      '<input type="hidden" name="id" value="'+esc(id)+'">','削除する','remove-template-task',{submitKind:'danger solid'});
+  },
+  'edit-template-dependency'(index) {
+    const template = activeAdditionalTemplate();
+    if (!isAdmin() || !template || template.rows.length<2) return;
+    const existing = index ? template.dependencies[Number(index)] : undefined;
+    const choices = [['','選択してください'],...template.rows.map(task=>[task.id,task.id+' '+task.name])];
+    showDialog(existing ? '前後関係を編集' : '前後関係を追加','<div class="form-grid">'+
+      field('前置工程',select('predecessor',choices,existing?.[0] ?? '','required'))+
+      field('後続工程',select('successor',choices,existing?.[1] ?? '','required'))+
+      field('待機日数（稼働日）','<input type="number" name="wait" min="0" step="1" value="'+(existing?.[2] ?? 0)+'" required>')+
+      '<input type="hidden" name="index" value="'+esc(index)+'"><p class="form-error full" id="form-error" role="alert"></p></div>',
+      '下書きに保存','edit-template-dependency');
+  },
+  'remove-template-dependency'(index) {
+    const template = activeAdditionalTemplate();
+    if (!isAdmin() || !template?.dependencies[Number(index)]) return;
+    template.dependencies.splice(Number(index),1);
+    template.dirty = true;
+    show('前後関係を下書きから削除しました。');
   },
   'upgrade-template'() {
     showDialog('案件のテンプレート更新差分','<div class="stack">'+notice('責任者の確認後に案件の参照版を更新します。','blue')+
@@ -471,7 +516,7 @@ const clickActions = {
   'bulk-review'() {
     showDialog('設定の一括適用を確認','<div class="stack">'+notice('未記載の既存設定は保持します。','blue')+
       table(['対象','差分'],[row(['協力会社','追加 1・更新 1']),row(['稼働日カレンダー','更新 1'])])+
-      '<p>影響案件　東京オフィス改装</p></div>','サンプル設定を適用','bulk-apply');
+      '<p>影響案件　'+esc(projectReferenceById('a','東京オフィス改装'))+'</p></div>','サンプル設定を適用','bulk-apply');
   },
   month(direction) {state.activeMonth=direction==='today'?11:state.activeMonth+Number(direction);render();},
   'calendar-day'(date) {
@@ -531,22 +576,28 @@ const forms = {
   'create-project'(values) {
     if (!canOperate()) return;
     const {customValues,error}=readProjectCustomValues(values.template,values);
+    if (!availableProjectTemplates().includes(values.template)) {
+      $('#form-error').textContent='公開済みのテンプレートを選択してください。';
+      return;
+    }
     if (error || !values.title.trim()) {
       $('#form-error').textContent=error || '案件名を入力してください。';
       return;
     }
     const id='new'+nextProjectNumber;
-    const project={id,title:values.title.trim(),template:values.template,region:values.region,owner:values.owner,
+    const project={id,number:projectNumber(nextProjectNumber+1),title:values.title.trim(),template:values.template,region:values.region,owner:values.owner,
       start:values.start.replaceAll('-','/'),finish:'—',status:'計画中',progress:'0%',alerts:0,customValues};
-    if (values.template.startsWith(constructionTemplateLabel+' v')) {
-      const {tasks,error}=constructionSchedule(state.publishedConstructionRows,dayOffset(values.start));
+    const published = additionalTemplateVersion(values.template);
+    if (published || values.template.startsWith(constructionTemplateLabel+' v')) {
+      const {rows,dependencies} = published ?? {rows:state.publishedConstructionRows,dependencies:constructionDependencies};
+      const {tasks,error}=constructionSchedule(rows,dayOffset(values.start),dependencies);
       if (error) {
         toast(error);
         return;
       }
       state.taskSet[id]=tasks;
       project.finish=fullDate(Math.max(...tasks.map(task=>task.end)));
-      project.dependencies=structuredClone(constructionDependencies);
+      project.dependencies=structuredClone(dependencies);
     } else {
       const categories=state.publishedTemplateCategories[values.template];
       state.taskSet[id]=sampleTasks(values.template).map((task)=>({
@@ -598,12 +649,6 @@ const forms = {
     toast('案件を削除しました。');
   },
   tracks(values) {for(const key of Object.keys(state.lines)) state.lines[key]=Boolean(values[key]);show('表示項目を更新しました。');},
-  'edit-plan'(values) {
-    if(dateError(values)) return;
-    const task=currentTask();
-    setPlanDates(task,dayOffset(values.start),dayOffset(values.end));
-    show('サンプルの計画日程を更新しました。');
-  },
   'edit-actual'(values) {
     if (!canRecordActual(currentTask())) return;
     if(dateError(values)) return;
@@ -636,26 +681,34 @@ const forms = {
     exportDraftComparison(Number(values.historyVersion),Number(values.historyCompare));
   },
   'draft-task-edit'(values) {
-    const draft = currentDraft();
+    if (!canOperate() || !values.start || !values.end || dateError(values) ||
+        !currentDraft().tasks.some(item=>item.id===values.taskId)) return;
+    const draft = editableDraft();
     const task = draft.tasks.find(item=>item.id===values.taskId);
-    if (!task || !canOperate() || !values.start || !values.end || dateError(values)) return;
     updateDraftDates(draft,task,dayOffset(values.start),dayOffset(values.end));
-    show('計画日程を更新しました。');
+    if (state.route === 'schedule') {
+      state.draftTab = 'plan';
+      closeDialog();
+      routeTo('draft');
+      toast('下書きの日程を更新しました。採用前チェックに進めます。');
+    } else show('下書きの日程を更新しました。');
   },
   'replace-assignment'(values) {
-    if(dateError(values)) return;
-    const draft = currentDraft();
-    const assignment = activeAssignment();
-    if (!assignment?.requiresSupplier || !values.start || !values.end) return;
+    if (!canOperate() || dateError(values)) return;
+    const item = activeAssignment();
+    if (!item?.requiresSupplier || !values.start || !values.end) return;
+    const draft = editableDraft();
+    const assignment = draft.assignments.find(assignment=>assignment.id===item.id);
     const task = draft.tasks.find(item=>item.id===assignment.id);
     assignment.company=values.company;
     updateDraftDates(draft,task,dayOffset(values.start),dayOffset(values.end));
     show('協力会社案を更新しました。');
   },
   'use-alternative'() {
-    const gap=unassignedInspection();
-    if (!gap) return;
-    const draft = currentDraft();
+    const item = unassignedInspection();
+    if (!canOperate() || !item) return;
+    const draft = editableDraft();
+    const gap = draft.assignments.find(assignment=>assignment.id===item.id);
     const task = draft.tasks.find(item=>item.id===gap.id);
     updateDraftDates(draft,task,gap.start+1,gap.end+1);
     gap.company='光検査サービス';
@@ -663,13 +716,21 @@ const forms = {
     show('代替日のサンプル案を反映しました。');
   },
   'accept-diff'() {state.draftCase='ready';show('固定項目を維持した差分を表示しました。');},
-  adopt() {
+  adopt(values) {
+    const project = currentProject();
     const draft = currentDraft();
-    draft.status='採用済み';
-    draft.needsReview=false;
+    if (!canOperate() || draft.status === '採用済み' || values.projectId !== project.id ||
+        Number(values.version) !== draft.version) return;
+    if (checkDraft(draft,project).some(([,issues])=>issues.length)) {
+      showAdoption();
+      return;
+    }
+    const {version,firstChanged} = publishDraft(draft,project);
+    state.confirmFilter = '';
+    if (firstChanged) state.request = firstChanged;
     closeDialog();
     routeTo('confirm');
-    toast('サンプル案を採用しました。');
+    toast('現在計画 v'+version+' として採用しました。');
   },
   'apply-reschedule':applyReschedule,
   'send-mail'() {
@@ -685,13 +746,11 @@ const forms = {
     const receivedAt=values.at ? values.at.replace('T',' ').replaceAll('-','/') : undefined;
     updateMailStatus(request,status,'回答 '+values.reply,values.notes||status,receivedAt);
     if(status==='確定' && request.previous) request.released=true;
-    if(status==='辞退') request.released=true;
     show('サンプル回答を登録しました。');
   },
   'cancel-request'(values) {
     const request=activeRequest();
     updateMailStatus(request,'取消','依頼を取消',values.reason);
-    request.released=true;
     show('取消を記録しました。');
   },
   release(values) {const request=activeRequest();request.released=true;updateMailStatus(request,request.status,'旧日程を解放',values.reason);show('旧日程のサンプル占有を解放しました。');},
@@ -711,21 +770,139 @@ const forms = {
   },
   'template-clean'() {fileScenario('template','clean');},
   'bulk-clean'() {fileScenario('bulk','clean');},
-  'publish-template'() {
+  'new-template'(values) {
+    if (!isAdmin()) return;
+    const name = String(values.name ?? '').trim();
+    const compare = label=>label.normalize('NFKC').toLowerCase();
+    const usedNames = [...templateChoices().map(([,label])=>label),
+      ...availableProjectTemplates().map(label=>label.replace(/ v[0-9]+$/,'')),
+      ...allProjects.map(project=>project.template.replace(/ v[0-9]+$/,''))];
+    const source = values.source ? templateCopySource(values.source) : {rows:[],dependencies:[],fields:[]};
+    if (!name || usedNames.some(label=>compare(label)===compare(name)) || !source) {
+      $('#form-error').textContent=!name ? 'テンプレート名を入力してください。' :
+        !source ? 'コピー元のテンプレートを選択してください。' : 'このテンプレート名はすでに使われています。';
+      return;
+    }
+    const key = 'additional-'+(additionalTemplates.size+1);
+    const rows = source.rows.map(row=>({...row,startOffset:row.startOffset ?? 0}));
+    additionalTemplates.set(key,{name, rows, dependencies:structuredClone(source.dependencies), versions:[],
+      nextTaskIndex:source.nextTaskIndex ?? rows.length, dirty:true});
+    state.customFields.push(...structuredClone(source.fields).map(field=>({...field,industry:key})));
+    changes.industry(key);
+    show('テンプレートの下書きを作成しました。');
+  },
+  'preview-custom-template'(values) {
+    const template = activeAdditionalTemplate();
+    if (!isAdmin() || !template?.rows.length) return;
+    const start = dayOffset(values.start);
+    if (!Number.isInteger(start)) {
+      $('#form-error').textContent='試算用の着工日を入力してください。';
+      return;
+    }
+    const preview = constructionSchedule(template.rows,start,template.dependencies);
+    if (preview.error) {
+      $('#form-error').textContent=preview.error;
+      return;
+    }
+    const rows = preview.tasks.map(({id,category,name,start,end})=>{
+      const predecessors = template.dependencies.filter(([,successor])=>successor===id).map(([predecessor])=>predecessor);
+      return row([esc(category),esc(id+' '+name),esc(predecessors.join('・') || '—'),spanDate(start,end)]);
+    });
+    const finish = Math.max(...preview.tasks.map(task=>task.end));
+    const days = finish-start+1;
+    const zoom = days>28 ? 'week' : 'day';
+    const gantt = timeline(preview.tasks,{range:start,zoom,length:zoom === 'week' ? Math.ceil(days/7) : days,
+      isRest:isTemplateRestDay,preview:true});
+    showDialog('工程テンプレートの試算','<div class="stack">'+notice(template.name+' · 着工日 '+fullDate(start)+' · 完了予定 '+
+      fullDate(finish),'blue')+gantt+table(['分類','工程','前置工程','試算日程'],rows)+'</div>');
+  },
+  'publish-template'(values) {
+    if (!isAdmin()) return;
+    const additional = activeAdditionalTemplate();
+    if (additional) {
+      if ((!additional.dirty && !state.customFieldDrafts[state.templateIndustry]) || !additional.rows.length) return;
+      const preview = constructionSchedule(additional.rows,0,additional.dependencies);
+      if (preview.error) {
+        $('#form-error').textContent=preview.error;
+        return;
+      }
+      const version = additional.versions.length+1;
+      additional.versions.push({version,rows:structuredClone(additional.rows),
+        dependencies:structuredClone(additional.dependencies),notes:values.notes?.trim() ?? ''});
+      additional.dirty = false;
+      state.publishedCustomFields[templateLabel()+' v'+version]=structuredClone(currentCustomFields());
+      delete state.customFieldDrafts[state.templateIndustry];
+      state.templateTab='versions';
+      show(templateLabel()+' v'+version+' を公開しました。');
+      return;
+    }
     const version=state.templateIndustry==='manufacturing' ? ++state.templateVersion : ++state.constructionVersion;
     if (state.templateIndustry === 'construction') state.publishedConstructionRows=structuredClone(constructionRows);
-    else state.publishedTemplateCategories[templateLabel()+' v'+version]=Object.fromEntries(templateRows().map(({id,category})=>[id,category]));
+    else {
+      state.publishedManufacturingRows=structuredClone(factoryRows);
+      state.publishedTemplateCategories[templateLabel()+' v'+version]=Object.fromEntries(templateRows().map(({id,category})=>[id,category]));
+    }
     state.publishedCustomFields[templateLabel()+' v'+version]=structuredClone(currentCustomFields());
     delete state.customFieldDrafts[state.templateIndustry];
-    state.templateDraft=false;state.templatePublished=true;state.templateTab='versions';show('新版を公開しました。');
+    state.templateDraft=false;state.templateTab='versions';show('新版を公開しました。');
   },
   'edit-template-task'(values) {
-    const task=templateRows().find((item)=>item.id===state.templateEditing);
-    const category=values.category.trim();
-    if (!task || !category) return;
-    Object.assign(task,{category,name:values.title,duration:Number(values.duration),skill:values.skill});
-    if (task.startOffset != null) task.startOffset=Number(values.startOffset);
-    state.templateDraft=true;state.templateStep=2;show('工程の下書きを保存しました。');
+    if (!isAdmin()) return;
+    const additional = activeAdditionalTemplate();
+    const editing = state.templateEditing;
+    const task = templateRows().find(item=>item.id===editing);
+    if (!task && (!additional || editing)) return;
+    const category = values.category.trim();
+    const name = values.title.trim();
+    const duration = Number(values.duration);
+    const offset = values.startOffset == null ? undefined : Number(values.startOffset);
+    if (!category || !name || !Number.isInteger(duration) || duration<1 ||
+        (offset != null && (!Number.isInteger(offset) || offset<0))) {
+      $('#form-error').textContent='分類、工程名、標準工期と着工オフセットを確認してください。';
+      return;
+    }
+    const fields = {category,name,duration,skill:values.skill.trim() || '—'};
+    if (offset != null) fields.startOffset = offset;
+    if (task) Object.assign(task,fields);
+    else additional.rows.push({id:processNumber(additional.nextTaskIndex++),...fields});
+    if (additional) additional.dirty = true;
+    else {
+      state.templateDraft=true;
+      state.templateStep=2;
+    }
+    show('工程の下書きを保存しました。');
+  },
+  'remove-template-task'(values) {
+    const template = activeAdditionalTemplate();
+    if (!isAdmin() || !template?.rows.some(task=>task.id===values.id)) return;
+    template.rows=template.rows.filter(task=>task.id!==values.id);
+    template.dependencies=template.dependencies.filter(([from,to])=>from!==values.id && to!==values.id);
+    template.dirty=true;
+    show('工程を下書きから削除しました。');
+  },
+  'edit-template-dependency'(values) {
+    const template = activeAdditionalTemplate();
+    if (!isAdmin() || !template) return;
+    const {predecessor,successor} = values;
+    const wait = Number(values.wait);
+    const index = values.index ? Number(values.index) : template.dependencies.length;
+    const ids = new Set(template.rows.map(task=>task.id));
+    if (!Number.isInteger(index) || index<0 || index>template.dependencies.length ||
+        !ids.has(predecessor) || !ids.has(successor) || predecessor===successor || !Number.isInteger(wait) || wait<0 ||
+        template.dependencies.some(([from,to],position)=>position!==index && from===predecessor && to===successor)) {
+      $('#form-error').textContent='異なる工程を選び、待機日数と重複を確認してください。';
+      return;
+    }
+    const dependencies = [...template.dependencies];
+    dependencies[index]=[predecessor,successor,wait];
+    const preview=constructionSchedule(template.rows,0,dependencies);
+    if (preview.error) {
+      $('#form-error').textContent='前後関係が循環しています。工程の順序を確認してください。';
+      return;
+    }
+    template.dependencies=dependencies;
+    template.dirty=true;
+    show('前後関係の下書きを保存しました。');
   },
   'upgrade-template'() {show('更新差分の確認を記録しました。');},
   'custom-field'(values) {

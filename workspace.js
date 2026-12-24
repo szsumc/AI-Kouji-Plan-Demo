@@ -88,6 +88,7 @@ const taskSeeds = [
     ['引渡し資料準備', 23, 25, '計画'], ['最終確認', 26, 26, '計画'], ['引渡し', 27, 27, '計画'],
   ]],
 ].flatMap(([templateTaskId, tasks])=>tasks.map((task)=>[templateTaskId,...task]));
+const projectNumber = sequence => 'PJ-'+String(sequence).padStart(6,'0');
 const demoProjects = [
   { id:'a', title:'東京オフィス改装', template:'内装工事 v3', region:'東京都', owner:'sato@example.com', start:'2026/12/07', finish:'2027/01/03', status:'進行中', progress:'24%', alerts:2,
     customValues:{client_name:'丸の内オフィス管理株式会社',client_email:'facilities@marunouchi-office.example',site_address:'東京都千代田区丸の内',building_type:'事務所'} },
@@ -99,7 +100,7 @@ const demoProjects = [
   { id:'e', title:'川崎 計測設備導入', template:'製造工程 v2', region:'神奈川県', owner:'tanaka@example.com', start:'2026/12/03', finish:'2026/12/26', status:'進行中', progress:'52%', alerts:0 },
   { id:'f', title:'本社フロア 更新工事', template:'内装工事 v2', region:'東京都', owner:'sato@example.com', start:'2026/11/05', finish:'2026/11/29', status:'完了', progress:'100%', alerts:0,
     customValues:{client_name:'首都圏ワークプレイス株式会社',client_email:'info@metro-workplace.example',site_address:'東京都中央区日本橋',building_type:'事務所'} },
-];
+].map((project,index)=>({...project,number:projectNumber(index+1)}));
 const demoTasks = taskSeeds.map(([templateTaskId, name, start, end, status], index) => ({
   id: String(index + 1).padStart(2, '0'), templateTaskId, category: constructionCategories[templateTaskId], name, start, end, status,
   assignee: index < 3 ? 'ito@example.com' : index < 18 ? 'tanaka@example.com' : 'sato.naoki@example.com',
@@ -135,8 +136,13 @@ const labels = Object.fromEntries(nav.flatMap(([, entries]) => entries.map(([key
 const reads = new Set(['projects', 'schedule']);
 const projectRoutes = new Set(['schedule', 'draft', 'confirm']);
 const allProjects = structuredClone(demoProjects);
+const projectReference = project => [project.number,project.title].filter(Boolean).join(' ');
+const projectReferenceById = (id, fallback = '—') => {
+  const project = allProjects.find(project=>project.id === id);
+  return project ? projectReference(project) : fallback;
+};
 const projectColumns = [
-  ['案件名',item=>item.title], ['テンプレート',item=>item.template], ['所在地',item=>item.region], ['案件責任者',item=>memberName(item.owner)],
+  ['案件番号',item=>item.number], ['案件名',item=>item.title], ['テンプレート',item=>item.template], ['所在地',item=>item.region], ['案件責任者',item=>memberName(item.owner)],
   ['着工日',item=>item.start], ['完了予定',item=>item.finish], ['状態',item=>item.status],
   ['進捗',item=>Number.parseFloat(item.progress)], ['要対応',item=>item.alerts],
 ];
@@ -162,14 +168,18 @@ const activeMemberOptions = () => members.filter((member) => member.status === '
 const memberName = (email) => members.find((member) => member.email === email)?.name || '未設定';
 const matchesAssignee = (task) => !state.assigneeFilter || state.assigneeFilter === (task.assignee || 'unassigned');
 const canRecordActual = (task) => Boolean(task) && (canOperate() || (task.assignee === 'ito@example.com' && ['01','02','03','A'].includes(task.id)));
-const rest = (offset) => !currentProject().template.startsWith('製造') && Boolean(state.restDates[fullDate(offset)]);
+const rest = (offset) => {
+  const project = currentProject();
+  return (project.dependencies || !project.template.startsWith('製造')) && Boolean(state.restDates[fullDate(offset)]);
+};
 function setPlanDates(task, start, end) {
   Object.assign(task,{start,end,workDays:Math.max(1,countPlanDays(start,end,rest))});
 }
 const taskTone = (status) => ({ 完了:'green', 進行中:'blue', 要確認:'red', 並行可:'blue', 計画中:'orange' })[status] || '';
 function projectHeading(title, detail, controls = '') {
+  const project = currentProject();
   return '<div class="project-heading">'+heading(title,'',controls)+
-    '<section class="project-context" aria-label="対象案件"><h2>'+esc(currentProject().title)+'</h2>'+
+    '<section class="project-context" aria-label="対象案件">'+p(project.number)+'<h2>'+esc(project.title)+'</h2>'+
     '<p>'+esc(detail)+'</p></section></div>';
 }
 
@@ -209,15 +219,17 @@ const sortedTable = (id, columns, items, renderRow = (item)=>row(item.map(esc)))
 function projectResults() {
   const {query, owner, status} = state.projectFilter;
   const filtered = allProjects.filter((item) => canViewProject(item) &&
-    (!query || item.title.includes(query)) && (!owner || item.owner === owner) && (!status || item.status === status));
+    (!query || item.title.includes(query) || item.number.includes(query.toUpperCase())) &&
+    (!owner || item.owner === owner) && (!status || item.status === status));
   const items = sortTableRows('projects',projectColumns,filtered);
   const rows = items.map((item) => row([
-    rowLink(item.title, 'open-project', item.id), esc(item.template), esc(item.region), esc(memberName(item.owner)),
+    esc(item.number), rowLink(item.title, 'open-project', item.id), esc(item.template), esc(item.region), esc(memberName(item.owner)),
     esc(item.start), esc(item.finish), p(item.status, taskTone(item.status)), esc(item.progress),
     item.alerts ? p(item.alerts + '件', 'orange') : '—',
     button('詳細','project-detail','small',item.id),
   ]));
-  const mobile = items.map((item)=>'<article class="card mobile-item">'+rowLink(item.title,'open-project',item.id)+
+  const mobile = items.map((item)=>'<article class="card mobile-item"><span class="mono">'+esc(item.number)+'</span>　'+
+    rowLink(item.title,'open-project',item.id)+
     '　'+p(item.status,taskTone(item.status))+'<p>'+esc(item.template)+'　完了予定 '+esc(item.finish)+'</p>'+
     '<p>案件責任者 '+esc(memberName(item.owner))+'　進捗 '+esc(item.progress)+(item.alerts?'　要対応 '+item.alerts+' 件':'')+'</p>'+
     actions(button('詳細','project-detail','small',item.id))+'</article>').join('');
@@ -231,8 +243,8 @@ function projectList() {
   const {query, owner, status} = state.projectFilter;
   const office = allProjects.find(item=>item.id==='a');
   return heading('案件一覧', '担当案件と工程の進捗', canOperate() ? button('＋ 案件を作成','new-project','primary') : '') +
-    '<div class="stack">' + (office ? notice('対応が必要な案件　'+office.title+' · 日程確認 2 件', 'blue') : '') +
-    '<form class="toolbar" data-form="project-filter"><input type="search" name="query" aria-label="案件名" placeholder="案件名で検索" value="' + esc(query) + '">' +
+    '<div class="stack">' + (office ? notice('対応が必要な案件　'+projectReference(office)+' · 日程確認 2 件', 'blue') : '') +
+    '<form class="toolbar" data-form="project-filter"><input type="search" name="query" aria-label="案件番号・案件名" placeholder="案件番号・案件名で検索" value="' + esc(query) + '">' +
     select('owner',[['','案件責任者すべて'],...activeMemberOptions()],owner,'aria-label="案件責任者"') +
     select('status',[['','状態すべて'],'進行中','計画中','完了'],status,'aria-label="状態"') +
     '<button class="btn primary" type="submit">絞り込み</button>' + button('クリア','project-clear','ghost') + '</form>' +
@@ -240,14 +252,13 @@ function projectList() {
 }
 
 function projectStandardFields(template, project) {
-  const constructionTemplate = constructionTemplateLabel+' v'+state.constructionVersion;
   const owner = project?.owner ?? 'sato@example.com';
   const ownerOptions = activeMemberOptions();
   if (!ownerOptions.some(([id])=>id===owner)) ownerOptions.push([owner,memberName(owner)]);
   return '<section class="project-form-section stack"><h3>基本項目</h3><div class="form-grid">'+
     field('案件名','<input name="title" required maxlength="60" value="'+esc(project?.title ?? '')+'">',true)+
     field('工程テンプレート',project ? '<input value="'+esc(template)+'" readonly>' :
-      select('template',[constructionTemplate,'製造工程 v'+state.templateVersion,'設備更新 v1'],template))+
+      select('template',availableProjectTemplates(),template))+
     field('都道府県',select('region',['東京都','神奈川県','大阪府'],project?.region ?? '東京都'))+
     field('着工日','<input name="start" type="date" value="'+esc(project?.start.replaceAll('/','-') ?? '2026-12-07')+'" required>')+
     field('案件責任者',select('owner',ownerOptions,owner))+'</div>'+
@@ -279,7 +290,7 @@ function showProjectForm(project) {
 function showProjectDetail(project) {
   showDialog('案件詳細','<div class="stack project-form">'+
     '<section class="project-form-section stack"><h3>基本項目</h3><dl class="detail-grid">'+
-    pair('案件名',project.title)+pair('工程テンプレート',project.template)+pair('都道府県',project.region)+
+    pair('案件番号',project.number)+pair('案件名',project.title)+pair('工程テンプレート',project.template)+pair('都道府県',project.region)+
     pair('案件責任者',memberName(project.owner))+pair('着工日',project.start)+pair('完了予定',project.finish)+
     pair('状態',project.status)+pair('進捗',project.progress)+'</dl></section>'+
     customFieldSection(fieldsForTemplate(project.template),project.customValues,false)+
@@ -293,15 +304,17 @@ function schedule() {
   const task = currentTask();
   const visible = tasks.filter((entry) => matchesAssignee(entry) && (state.filter === 'all' ||
     (state.filter === 'warning' && entry.status === '要確認') || (state.filter === 'ongoing' && entry.status === '進行中')));
-  const detail = project.template + '　·　' + project.region + '　·　案件責任者 ' + memberName(project.owner) + '　·　' + tasks.length + ' 工程　·　完了予定 ' + project.finish;
+  const detail = project.template + '　·　' + project.region + '　·　案件責任者 ' + memberName(project.owner) + '　·　' + tasks.length + ' 工程　·　完了予定 ' + project.finish + '　·　現在計画 v' + currentPlanVersion(project);
+  const reconfirmCount = requests.filter(request=>request.projectId === project.id && request.status === '再確認が必要').length;
   const visibleRange = spanDate(state.range,state.range + (state.zoom === 'day' ? 27 : 41));
   const split = '<div class="gantt-frame' + (task ? ' inspect' : '') + '">';
   return '<div class="schedule-page">'+
     projectHeading('工程表',detail,canOperate() ? actions(button('EXCELで出力','schedule-excel'),button('PDF印刷','schedule-print','primary')) : '') +
     projectTabs('schedule') +
     '<div class="stack">' +
-    (project.id === 'a' ? notice('協力会社の日程が重複 · 電気配線', '', button('該当工程へ','task','small','07')) : '') +
-    (state.updated && project.id === 'a' ? notice('現在計画 v4 を表示中 · 再確認が必要な割当 1 件','blue',link('日程確認','confirm','small')) : '') +
+    (project.id === 'a' && !project.planVersion ? notice('協力会社の日程が重複 · 電気配線', '', button('該当工程へ','task','small','07')) : '') +
+    (project.planVersion && reconfirmCount ? notice('再確認が必要な割当 '+reconfirmCount+' 件','blue',
+      canOperate() ? link('日程確認','confirm','small') : '') : '') +
     '<div class="toolbar" aria-label="工程表の表示設定">' +
     button('‹','range','small','previous') + button('今日','range','small','today') + button('›','range','small','next') +
     '<span class="mono">' + visibleRange + '</span>' +
@@ -317,38 +330,39 @@ function schedule() {
     '</div></div>';
 }
 
-function timeline(tasks) {
-  const weekly = state.zoom === 'week';
+function timeline(tasks, {range=state.range, zoom=state.zoom, length=zoom === 'week' ? 6 : 28, isRest=rest, preview=false} = {}) {
+  const weekly = zoom === 'week';
   const stride = weekly ? 7 : 1;
-  const length = weekly ? 6 : 28;
-  const columns = Array.from({length}, (_, index) => state.range + index * stride);
+  const columns = Array.from({length}, (_, index) => range + index * stride);
   function chartBar(first, last, className, rail, title) {
-    if (first == null || last == null || last < state.range || first >= state.range + length * stride) return '';
-    const start = Math.max(0,Math.floor((first - state.range) / stride));
-    const end = Math.min(length,Math.floor((last - state.range) / stride) + 1);
+    if (first == null || last == null || last < range || first >= range + length * stride) return '';
+    const start = Math.max(0,Math.floor((first - range) / stride));
+    const end = Math.min(length,Math.floor((last - range) / stride) + 1);
     const ranges = [];
     for (let index=start;index<end;index++) {
-      if (!weekly && rail!==3 && rest(columns[index])) continue;
+      if (!weekly && rail!==3 && isRest(columns[index])) continue;
       const previous=ranges.at(-1);
       if (previous?.[1]===index) previous[1]++;
       else ranges.push([index,index+1]);
     }
     return ranges.map(([from,to])=>'<span class="bar ' + className + '" style="grid-column:' + (from + 1) + '/' + (to + 1) + ';grid-row:' + rail + '" title="' + esc(title+' '+spanDate(first,last)) + '"></span>').join('');
   }
-  const header = '<div class="gantt-line gantt-header"><div class="gantt-label"><span class="task-category">分類</span><span>工程 / 状態</span></div><div class="gantt-scale">' +
+  const header = '<div class="gantt-line gantt-header"><div class="gantt-label"><span class="task-category">分類</span><span>'+
+    (preview ? '工程' : '工程 / 状態')+'</span></div><div class="gantt-scale">' +
     columns.map((day) => {
       const date = fullDate(day);
-      return '<div class="' + (!weekly && rest(day) ? 'rest' : '') + '" title="' + date + '">' +
+      return '<div class="' + (!weekly && isRest(day) ? 'rest' : '') + '" title="' + date + '">' +
         '<time datetime="' + dayInput(day) + '" aria-label="' + date + '">' + date.slice(5) + '</time>' + (weekly ? '週' : '') + '</div>';
     }).join('') + '</div></div>';
-  const rows = tasks.map((task) => '<div class="gantt-line' + (task.id === state.task ? ' selected' : '') + '" data-task-id="' + esc(task.id) + '">' +
+  const rows = tasks.map((task) => '<div class="gantt-line' + (!preview && task.id === state.task ? ' selected' : '') + '"' +
+    (preview ? '' : ' data-task-id="' + esc(task.id) + '"')+'>' +
     '<div class="gantt-label"><span class="task-category" title="' + esc(task.category) + '">' + esc(task.category) +
-    '</span><span class="task-id">' + esc(task.id) + '</span><strong>' + rowLink(task.name,'task',task.id) + '</strong><span class="task-state">' +
-    p(task.status,taskTone(task.status)) + '</span></div><div class="gantt-track">' +
-    columns.map((day,index) => '<span class="day' + (!weekly && rest(day) ? ' rest' : '') + '" style="grid-column:' + (index+1) + '" aria-hidden="true"></span>').join('') +
-    (state.lines.baseline ? chartBar(task.baseStart,task.baseEnd,'baseline',1,'当初計画') : '') +
-    (state.lines.current ? chartBar(task.start,task.end,'current' + (task.status === '要確認' ? ' warning' : ''),2,'現在計画') : '') +
-    (state.lines.actual ? chartBar(task.actualStart,task.actualEnd ?? task.actualStart,'actual',3,'実績') : '') +
+    '</span><span class="task-id">' + esc(task.id) + '</span><strong>' + (preview ? esc(task.name) : rowLink(task.name,'task',task.id)) + '</strong>'+
+    (preview ? '' : '<span class="task-state">' + p(task.status,taskTone(task.status)) + '</span>') + '</div><div class="gantt-track">' +
+    columns.map((day,index) => '<span class="day' + (!weekly && isRest(day) ? ' rest' : '') + '" style="grid-column:' + (index+1) + '" aria-hidden="true"></span>').join('') +
+    (!preview && state.lines.baseline ? chartBar(task.baseStart,task.baseEnd,'baseline',1,'当初計画') : '') +
+    (preview || state.lines.current ? chartBar(task.start,task.end,'current' + (task.status === '要確認' ? ' warning' : ''),2,preview ? '試算日程' : '現在計画') : '') +
+    (!preview && state.lines.actual ? chartBar(task.actualStart,task.actualEnd ?? task.actualStart,'actual',3,'実績') : '') +
     '</div></div>').join('');
   return '<div class="card gantt-wrap" tabindex="0" aria-label="日程グリッド・横スクロール可"><div class="gantt'+(weekly?' weekly':'')+
     '" style="--column-count:'+length+'">' + header + (rows || '<div class="empty">該当する工程はありません</div>') + '</div></div>';
@@ -377,7 +391,9 @@ function taskTable(tasks, sortId = '', taskAction = 'task') {
 }
 
 function taskInspector(task) {
-  const dependencies = currentProject().dependencies;
+  const project = currentProject();
+  const dependencies = project.dependencies;
+  const request = project.planVersion && requests.find(item=>sameAssignment(item,project,{id:task.id,phase:task.name}));
   const previous = dependencies ? dependencies.filter(([,successor])=>successor===task.id)
     .map(([predecessor,,wait])=>{
       const source = currentTasks().find(item=>item.id===predecessor);
@@ -390,11 +406,15 @@ function taskInspector(task) {
     pair('当初計画',spanDate(task.baseStart,task.baseEnd)) + pair('現在計画',spanDate(task.start,task.end)) +
     pair('実績',task.actualStart == null ? '未登録' : fullDate(task.actualStart)+' – '+(task.actualEnd == null ? '進行中' : fullDate(task.actualEnd))) +
     pair('完了見込日',task.forecast == null ? '—' : fullDate(task.forecast)) + pair('前置工程',previous) +
-    '</dl>' + (task.id === '07' ? '<div class="detail-section"><h3>協力会社</h3><p>東都電設　' + p('日程重複','red') + '</p><p class="muted">横浜物流倉庫 · 2026/12/15–2026/12/16</p></div>' : '') +
+    '</dl>' + (request ? '<div class="detail-section"><h3>協力会社</h3><p>'+esc(request.company)+'　'+
+      p(request.status,request.status === '再確認が必要' ? 'orange' : '')+'</p></div>' :
+      project.id === 'a' && !project.planVersion && task.id === '07' ? '<div class="detail-section"><h3>協力会社</h3><p>東都電設　' +
+      p('日程重複','red')+'</p><p class="muted">'+esc(projectReferenceById('c','横浜物流倉庫 設備更新'))+
+      ' · 2026/12/15–2026/12/16</p></div>' : '') +
     '<div class="detail-section">' + actions(
       canRecordActual(task) ? button('実績を登録','task-edit','small','actual') : '',
       canOperate() ? button('工程担当者を変更','assign-task','small') : '',
-      canOperate() ? button('計画を調整','task-edit','small','plan') : '',
+      canOperate() ? button('下書きで日程を調整','task-edit','small','plan') : '',
       canOperate() ? button(task.locked ? '固定を解除' : '日程を固定','task-lock','small') : '',
     ) + '</div></div>';
   return '<div class="phase-card">' + panel(task.id+' '+task.name,content,button('閉じる','task','small ghost')) + '</div>';

@@ -1,3 +1,4 @@
+const companyNumber = company => 'SC-'+company.id.slice(1).padStart(4,'0');
 const companies = [
   { id:'S001', name:'東都電設', skill:'電気工事・内装', region:'東京都・神奈川県', contact:'高橋', email:'schedule@toto.example', rating:'4.8（18件）', remote:'現地対応' },
   { id:'S002', name:'中央内装', skill:'内装工事・資材搬入・内装補修', region:'東京都', contact:'鈴木', email:'office@chuo.example', rating:'4.3（10件）', remote:'現地対応' },
@@ -12,6 +13,9 @@ const companies = [
   { id:'S011', name:'みなと床仕上', skill:'床仕上げ工事', region:'東京都・神奈川県・大阪府', contact:'小川 亮', email:'schedule@minato-floor.example', rating:'4.6（13件）', remote:'現地対応' },
   { id:'S012', name:'日本什器サポート', skill:'什器搬入・什器設置', region:'全国', contact:'橋本 美咲', email:'schedule@juki-support.example', rating:'4.5（12件）', remote:'現地対応' },
   { id:'S013', name:'東都工事清掃', skill:'工事後清掃', region:'東京都・神奈川県', contact:'吉田 春香', email:'schedule@toto-clean.example', rating:'4.4（10件）', remote:'現地対応' },
+  { id:'S014', name:'東京配線工業', skill:'電気工事', region:'東京都', contact:'佐々木', email:'schedule@tokyo-wiring.example', rating:'4.2（8件）', remote:'現地対応' },
+  { id:'S015', name:'東京内装仕上', skill:'内装工事', region:'東京都', contact:'山口', email:'schedule@tokyo-interior.example', rating:'4.2（6件）', remote:'現地対応' },
+  { id:'S016', name:'東京防水検査', skill:'防水検査', region:'東京都', contact:'中村', email:'schedule@tokyo-inspection.example', rating:'4.2（5件）', remote:'現地対応' },
 ];
 const waterproofInspectionId = '11';
 const sampleAssignments = {
@@ -47,14 +51,23 @@ const requests = [
   { id:'C02', project:'東京オフィス改装', stage:'内装下地', company:'中央内装', days:'2026/12/14 – 2026/12/17', previous:'', status:'仮割当', mail:'未送信', history:[] },
   { id:'C03', project:'東京オフィス改装', stage:'空調配管', company:'新都設備', days:'2026/12/15 – 2026/12/18', previous:'', status:'確認依頼中', mail:'送信済み', history:[['2026/12/11 10:05','メール送信','確認依頼中']] },
   { id:'C04', project:'東京オフィス改装', stage:'壁下地検査', company:'光検査サービス', days:'2026/12/17 – 2026/12/19', previous:'', status:'仮割当', mail:'送信失敗', history:[['2026/12/11 10:12','メール送信に失敗','一時的な通信エラー']] },
-  { id:'C05', project:'東京オフィス改装', stage:'資材搬入', company:'中央内装', days:'2026/12/11 – 2026/12/12', previous:'', status:'確定', mail:'送信済み', history:[['2026/12/08 14:00','了承を記録','確定']] },
-].map(item=>({...item,projectId:'a'}));
+  { id:'C05', project:'東京オフィス改装', stage:'資材搬入', company:'中央内装', days:'2026/12/11 – 2026/12/13', previous:'', status:'確定', mail:'送信済み', history:[['2026/12/08 14:00','了承を記録','確定']] },
+].map((item,index)=>({...item,projectId:'a',taskId:['07','08','09','12','05'][index]}));
+requests.push({
+  id:'C06', projectId:'c', taskId:'07', project:'横浜物流倉庫 設備更新', stage:'電気配線',
+  company:'東都電設', days:'2026/12/15 – 2026/12/16', previous:'', status:'確定', mail:'送信済み', history:[],
+});
+const tokyoSample = demoProjects.find(project=>project.id === 'a');
+for (const task of demoTasks.filter(({id})=>id === '10' || (id >= '13' && id <= '22'))) {
+  const {company} = sampleAssignments.a.find(item=>item.id === task.id);
+  requests.push(tentativeRequest(tokyoSample,{id:task.id,phase:task.name,company,start:task.start,end:task.end}));
+}
 const draftCases = [
   ['normal','要確認あり'], ['ready','採用可能'], ['stale','入力変更・再計算'], ['missing','入力不足'], ['timeout','計算時間切れ'], ['none','条件を満たす案なし'], ['locked','固定条件の競合'], ['fault','一時的な障害'],
 ];
 const draftMessages = {
-  normal:['防水検査に該当する協力会社が見つかりません。担当者が候補日を確認してください。','','代替日を確認','alternative'],
-  ready:['検証済み。現在の条件で採用できます。','green','',''],
+  normal:['防水検査が未割当です。担当者が候補と日程を確認してください。','','代替日を確認','alternative'],
+  ready:['採用前チェックで、現在の条件に適合するか確認してください。','blue','',''],
   stale:['休業日または協力会社の占有が変わりました。固定項目を保持して影響範囲を再計算します。','blue','差分を確認','draft-diff'],
   missing:['施工工程の標準日数が未入力です。テンプレートを修正してください。','red','テンプレート','open-templates'],
   timeout:['計算時間切れ。再試行するか、条件を絞ってください。','red','再試行','generate-dialog'],
@@ -68,8 +81,11 @@ Object.assign(state,{
   confirmationLog:[], occupancyReleased:false, releaseReason:'',
 });
 
+state.tableSort.confirmation = {column:0, direction:'ascending'};
+
 const projectDrafts = new Map();
 const draftLabel = (draft) => '案 v'+draft.version;
+const currentPlanVersion = (project) => project.planVersion ?? (project.id === 'a' ? 3 : 1);
 const draftDateFormat = new Intl.DateTimeFormat('ja-JP', {dateStyle:'short',timeStyle:'short',timeZone:'Asia/Tokyo'});
 
 function assignmentsForTasks(tasks, previous = []) {
@@ -113,6 +129,15 @@ function draftHistory() {
 
 const currentDraft = () => draftHistory().at(-1);
 
+function editableDraft() {
+  const draft = currentDraft();
+  if (draft.status !== '採用済み' && draft.version > currentPlanVersion(currentProject())) return draft;
+  const next = {...structuredClone(draft), version:draft.version+1, baseVersion:draft.version,
+    createdAt:draftDateFormat.format(new Date()), status:'下書き', releaseFixedDates:false};
+  draftHistory().push(next);
+  return next;
+}
+
 function updateDraftDates(draft, task, start, end) {
   setPlanDates(task,start,end);
   Object.assign(draft.assignments.find(item=>item.id===task.id),{start,end});
@@ -133,9 +158,17 @@ function hasPlanProgress(task) {
   return task.actualStart != null || task.actualEnd != null || task.forecast != null;
 }
 
+function projectDependencies(project) {
+  return project.dependencies ?? dependencyRows[project.template.startsWith('製造') ? 'manufacturing' : 'construction'];
+}
+
+function dependencyFinish(task) {
+  return task.actualEnd ?? task.forecast ?? Math.max(task.end,task.actualStart ?? task.end);
+}
+
 function recalculateTaskDates(tasks, project, keepFixed, isRest = rest) {
   const projectStart = dayOffset(project.start.replaceAll('/','-'));
-  const edges = project.dependencies ?? dependencyRows[project.template.startsWith('製造') ? 'manufacturing' : 'construction'];
+  const edges = projectDependencies(project);
   const pending = new Map();
   for (const task of tasks) {
     if (!pending.has(task.templateTaskId)) pending.set(task.templateTaskId,[]);
@@ -163,25 +196,70 @@ function recalculateTaskDates(tasks, project, keepFixed, isRest = rest) {
           Object.assign(task,{start,end,locked:false});
         }
       }
-      const finish = task.actualEnd ?? task.forecast ?? Math.max(task.end,task.actualStart ?? task.end);
-      groupEnd = Math.max(groupEnd,finish);
+      groupEnd = Math.max(groupEnd,dependencyFinish(task));
     }
     completed.set(group,groupEnd);
     pending.delete(group);
   }
 }
 
-function reassignDraftCompanies(tasks, assignments, project, keepFixed) {
-  const toOffset = date=>dayOffset(date.replaceAll('/','-'));
-  const overlaps = (item,start,end)=>item.start <= end && start <= item.end;
-  const splitValues = value=>value.split(/[・、,／\s/]+/).filter(Boolean);
+function dateRangesOverlap(first, second) {
+  return first.start <= second.end && second.start <= first.end;
+}
+
+function readDateRange(days) {
+  const [start,end] = days.split(' – ').map(date=>dayOffset(date.replaceAll('/','-')));
+  return {start,end};
+}
+
+function requestReservesCurrent(request) {
+  return ['仮割当','確認依頼中','確定','再確認が必要'].includes(request.status);
+}
+
+function supplierReservations() {
+  return requests.flatMap(request=>{
+    const slots = [];
+    if (requestReservesCurrent(request)) {
+      slots.push({...readDateRange(request.days), company:request.company, previous:false});
+    }
+    if (request.previous && !request.released) {
+      slots.push({...readDateRange(request.previous), company:request.previousCompany || request.company, previous:true});
+    }
+    return slots.map(slot=>({...slot, request}));
+  });
+}
+
+function sameAssignment(request, project, item) {
+  return request.projectId === project.id && request.taskId === item.id;
+}
+
+function supplierCoversRegion(company, region) {
+  const regions = (company?.region ?? '').split(/[・、,／\s/]+/);
+  return regions.includes('全国') || regions.includes(region);
+}
+
+function supplierMatch(company, item, project) {
   const normalizeSkill = skill=>skill.replace(/工事$/,'');
-  const reservations = requests
-    .filter(request=>['仮割当','確認依頼中','確定','再確認が必要'].includes(request.status))
-    .flatMap(request=>[request.days,request.released ? '' : request.previous].filter(Boolean).map(range=>{
-      const [start,end] = range.split(' – ').map(toOffset);
-      return {company:request.company,projectId:request.projectId,phase:request.stage,start,end};
-    }));
+  if (!company || !item.skill || !company.skill.split(/[・、,／\s/]+/).map(normalizeSkill).includes(normalizeSkill(item.skill))) {
+    return '工種要件に適合する協力会社を選択してください。';
+  }
+  return supplierCoversRegion(company,project.region) ? '' : '対応地域外です。';
+}
+
+function supplierIsUnavailable(company, item) {
+  const unavailable = company.unavailable;
+  return unavailable && dateRangesOverlap(item,{
+    start:dayOffset(unavailable.start.replaceAll('/','-')), end:dayOffset(unavailable.end.replaceAll('/','-')),
+  });
+}
+
+function findReservationConflict(slots, project, item) {
+  return slots.find(slot=>slot.company === item.company && dateRangesOverlap(item,slot) &&
+    !sameAssignment(slot.request,project,item));
+}
+
+function reassignDraftCompanies(tasks, assignments, project, keepFixed) {
+  const reservations = supplierReservations();
   const occupied = [];
   const pending = assignments.filter((item,index)=>{
     if (!item.requiresSupplier) return false;
@@ -193,29 +271,21 @@ function reassignDraftCompanies(tasks, assignments, project, keepFixed) {
   }).sort((a,b)=>a.start-b.start);
   const ranked = [...companies].sort((a,b)=>(Number.parseFloat(b.rating)||0)-(Number.parseFloat(a.rating)||0));
   for (const item of pending) {
-    const matches = ranked.filter(company=>{
-      if (!splitValues(company.skill).map(normalizeSkill).includes(normalizeSkill(item.skill))) return false;
-      const regions = splitValues(company.region);
-      if (!regions.includes('全国') && !regions.includes(project.region)) return false;
-      const blocked = company.unavailable;
-      if (blocked && overlaps(item,toOffset(blocked.start),toOffset(blocked.end))) return false;
-      if (occupied.some(slot=>slot.company===company.name && overlaps(item,slot.start,slot.end))) return false;
-      return !reservations.some(slot=>slot.company===company.name && overlaps(item,slot.start,slot.end) &&
-        (slot.projectId!==project.id || slot.phase!==item.phase));
-    });
+    const matches = ranked.filter(company=>!supplierMatch(company,item,project) &&
+      !supplierIsUnavailable(company,item) &&
+      !occupied.some(slot=>slot.company === company.name && dateRangesOverlap(item,slot)) &&
+      !findReservationConflict(reservations,project,{...item,company:company.name}));
     const candidate = matches.find(company=>company.name===item.company) ?? matches[0];
     Object.assign(item,{company:candidate?.name ?? '',locked:false});
     if (item.company) occupied.push(item);
   }
 }
 
-function recalculateDraft(keepFixed, scope = 'both') {
+function buildRecalculatedDraft(keepFixed, scope, baseTasks) {
   const project = currentProject();
-  const history = draftHistory();
-  const latest = history.at(-1);
-  const officialTasks = currentTasks();
-  const official = new Map(officialTasks.map(task=>[task.id,task]));
-  const tasks = structuredClone(state.route === 'draft' ? latest.tasks : officialTasks);
+  const latest = currentDraft();
+  const official = new Map(currentTasks().map(task=>[task.id,task]));
+  const tasks = structuredClone(baseTasks);
   for (const task of tasks) {
     const progress = official.get(task.id);
     if (!progress) continue;
@@ -228,10 +298,15 @@ function recalculateDraft(keepFixed, scope = 'both') {
   }
   const assignments = assignmentsForTasks(tasks,latest.assignments);
   if (scope !== 'schedule') reassignDraftCompanies(tasks,assignments,project,keepFixed);
-  const draft = {tasks, assignments,
-    version:latest.version+1, createdAt:draftDateFormat.format(new Date()), status:'下書き'};
-  history.push(draft);
-  return {draft};
+  return {draft:{tasks, assignments, version:latest.version+1, releaseFixedDates:!keepFixed && scope !== 'suppliers',
+    createdAt:draftDateFormat.format(new Date()), status:'下書き'}};
+}
+
+function recalculateDraft(keepFixed, scope = 'both') {
+  const baseTasks = state.route === 'draft' ? currentDraft().tasks : currentTasks();
+  const result = buildRecalculatedDraft(keepFixed,scope,baseTasks);
+  if (result.draft) draftHistory().push(result.draft);
+  return result;
 }
 
 function draftHistoryChanges(entries, comparison, display) {
@@ -315,20 +390,27 @@ function draft() {
   const active = currentDraft();
   const {assignments} = active;
   const current = assignments.find((item) => item.id === state.assignment) ?? assignments[0];
-  const allocated = assignments.filter((item) => item.company).length;
-  const canAdopt = state.draftCase === 'normal' || state.draftCase === 'ready';
+  const requiredCount = assignments.filter((item) => item.requiresSupplier).length;
+  const unassignedCount = assignments.filter(isUnassignedSupplier).length;
+  const internalCount = assignments.length - requiredCount;
+  const canAdopt = active.status !== '採用済み';
   let [message, tone, actionLabel, action] = draftMessages[state.draftCase];
-  if (active.needsReview && canAdopt) {
+  if (!canAdopt) {
+    [message, tone, actionLabel, action] = ['現在計画 v'+currentPlanVersion(currentProject())+' として採用済みです。','green','',''];
+  } else if (active.needsReview) {
     [message, tone, actionLabel, action] = ['過去の案を引き継ぎました。採用前に現在の条件で確認してください。','blue','採用前チェック','adopt-draft'];
   } else if (state.draftCase === 'normal' && !unassignedInspection()) {
-    [message, tone, actionLabel, action] = [assignments.some(isUnassignedSupplier) ?
+    [message, tone, actionLabel, action] = [unassignedCount ?
       '協力会社が未割当の工程があります。' : '工期と協力会社案を確認してください。','blue','',''];
   }
   const controls = actions(button('AI案を作成','generate-dialog'),button('再計画をプレビュー','reschedule'),
     button('下書きを保存','save-draft'),
     button('採用前チェック','adopt-draft','primary','',!canAdopt));
   const mode = '<div class="toolbar">' + p(draftLabel(active),'blue') +
-    button('案の履歴','draft-history','small') + p('OK/TOTAL（' + allocated + '/'+assignments.length+'）') +
+    button('案の履歴','draft-history','small') +
+    p('協力会社の割当 '+(requiredCount - unassignedCount)+'/'+requiredCount) +
+    p('未割当 '+unassignedCount+'件',unassignedCount ? 'orange' : '') +
+    p('社内工程 '+internalCount+'件') +
     (active.baseVersion ? '<span class="muted">案 v'+active.baseVersion+' から作成</span>' : '') +
     '<label class="push muted small">表示サンプル　' + select('scenario',draftCases,state.draftCase,'data-change="draft-case"') + '</label></div>';
   const resultLabel = item=>item.requiresSupplier ? (item.company ? '候補あり' : '未割当') : '—';
@@ -372,7 +454,7 @@ function showPlanRecalculation() {
     field('生成対象',select('scope',[['both','工期と協力会社'],['schedule','工期のみ'],['suppliers','協力会社のみ']],'both'))+
     field('固定項目',select('fixed',[['keep','固定を維持する'],['release','固定を解除して再計算する']],'keep'))+
     field('調整メモ（任意）','<textarea name="memo" placeholder="例：現場の休業日が変更されたため"></textarea>',true)+
-    '</div></div><p class="muted">'+esc(currentProject().title)+
+    '</div></div><p class="muted">'+esc(projectReference(currentProject()))+
     ' · 対象は案件内の全工程です。実績または完了見込日が登録済みの工程は日程と割当を維持します。</p>'+
     '<p id="form-error" role="alert" hidden></p></div>','AI再計算する','recalculate-plan');
 }
@@ -386,29 +468,172 @@ function showAlternative() {
     '</div>','代替日で再計算','use-alternative');
 }
 
+function checkDraft(draft, project) {
+  const official = new Map(currentTasks().map(task=>[task.id,task]));
+  const tasks = draft.tasks.map(task=>{
+    const current = official.get(task.id);
+    return {...task, actualStart:current?.actualStart, actualEnd:current?.actualEnd, forecast:current?.forecast};
+  });
+  const label = item=>item.id+' '+(item.name ?? item.phase);
+  const dependencyErrors = [];
+  const unassigned = [];
+  const occupancyErrors = [];
+  const regionErrors = [];
+
+  for (const [from,to,wait] of projectDependencies(project)) {
+    const predecessors = tasks.filter(task=>task.templateTaskId === from);
+    const successors = tasks.filter(task=>task.templateTaskId === to);
+    for (const successor of successors) {
+      const current = official.get(successor.id);
+      const unchangedActual = current?.actualStart != null && successor.start === current.start && successor.end === current.end;
+      const blockers = predecessors.filter(task=>{
+        const priorPlan = official.get(task.id);
+        const unchangedPredecessor = priorPlan?.start === task.start && priorPlan?.end === task.end;
+        if (unchangedActual && unchangedPredecessor) return false;
+        return successor.start < advanceWorkdays(dependencyFinish(task),wait+1);
+      });
+      if (!blockers.length) continue;
+      const earliest = Math.max(...blockers.map(task=>advanceWorkdays(dependencyFinish(task),wait+1)));
+      dependencyErrors.push(label(successor)+'：前置工程 '+blockers.map(label).join('、')+
+        ' の完了と待機日数を踏まえ、'+fullDate(earliest)+' 以降に開始してください。');
+    }
+  }
+
+  const slots = supplierReservations().filter(slot=>slot.request.projectId !== project.id ||
+    slot.previous || slot.request.status === '確定' ||
+    !draft.assignments.some(item=>item.requiresSupplier && sameAssignment(slot.request,project,item)));
+  const allocated = [];
+  for (const item of draft.assignments.filter(item=>item.requiresSupplier)) {
+    if (isUnassignedSupplier(item)) {
+      unassigned.push(label(item));
+      continue;
+    }
+    const company = companies.find(company=>company.name === item.company);
+    if (!supplierCoversRegion(company,project.region)) {
+      regionErrors.push(label(item)+'：'+item.company+' の対応地域（'+(company?.region || '未登録')+
+        '）に案件の所在地 '+project.region+' が含まれていません。');
+    }
+    const overlap = allocated.find(other=>other.company === item.company && dateRangesOverlap(other,item));
+    if (overlap) {
+      occupancyErrors.push(label(item)+'：'+item.company+' は '+label(overlap)+'（'+spanDate(overlap.start,overlap.end)+'）に割当済みです。');
+    }
+    const reserved = findReservationConflict(slots,project,item);
+    if (reserved) {
+      const occupiedProject = projectReferenceById(reserved.request.projectId,reserved.request.project);
+      occupancyErrors.push(label(item)+'：'+item.company+' は '+occupiedProject+' ／ '+reserved.request.stage+
+        '（'+spanDate(reserved.start,reserved.end)+'）で占有されています。');
+    }
+    allocated.push(item);
+  }
+
+  return [
+    ['前後関係のある工程の日程',dependencyErrors],
+    ['協力会社の未割当',unassigned],
+    ['協力会社の占有重複',occupancyErrors],
+    ['協力会社の対応地域',regionErrors],
+  ];
+}
+
+function tentativeRequest(project, item) {
+  return {id:project.id+'-'+item.id, projectId:project.id, taskId:item.id,
+    project:project.title, stage:item.phase, company:item.company, days:spanDate(item.start,item.end), previous:'',
+    status:'仮割当', mail:'未送信', history:[]};
+}
+
+function publishDraft(draft, project) {
+  const version = Math.max(currentPlanVersion(project)+1,draft.version);
+  const liveTasks = currentTasks();
+  const published = {...structuredClone(draft), version, status:'採用済み', needsReview:false};
+  const byId = new Map(published.tasks.map(task=>[task.id,task]));
+  for (const task of liveTasks) {
+    const {actualStart,actualEnd,forecast,assignee} = task;
+    Object.assign(byId.get(task.id),{actualStart,actualEnd,forecast,assignee});
+  }
+  if (version === draft.version) Object.assign(draft,published);
+  else {
+    published.baseVersion = draft.version;
+    draftHistory().push(published);
+  }
+
+  for (const task of liveTasks) {
+    const plan = byId.get(task.id);
+    Object.assign(task,{start:plan.start,end:plan.end,workDays:plan.workDays,
+      locked:plan.locked || (task.locked && !draft.releaseFixedDates)});
+    if (task.status === '要確認') task.status = '計画';
+  }
+  project.planVersion = version;
+  project.finish = fullDate(Math.max(...published.tasks.map(task=>task.end)));
+
+  const adoptedAt = draftDateFormat.format(new Date());
+  let firstChanged = '';
+  for (const item of published.assignments.filter(item=>item.requiresSupplier)) {
+    const days = spanDate(item.start,item.end);
+    const existing = requests.find(request=>sameAssignment(request,project,item));
+    if (!existing) {
+      const request = tentativeRequest(project,item);
+      request.history.push([adoptedAt,'仮割当を登録',days]);
+      requests.push(request);
+      continue;
+    }
+    if (existing.days === days && existing.company === item.company) continue;
+    const oldDays = existing.days;
+    const oldCompany = existing.company;
+    const held = existing.previous && !existing.released;
+    if (!held) {
+      existing.previous = oldDays;
+      existing.previousCompany = oldCompany;
+      existing.released = existing.status !== '確定';
+    }
+    Object.assign(existing,{company:item.company,days,status:'再確認が必要',mail:'未送信'});
+    existing.history.unshift([adoptedAt,'採用により日程・割当を更新',
+      oldCompany+' '+oldDays+' → '+item.company+' '+days]);
+    if (!firstChanged) firstChanged = existing.id;
+  }
+  project.alerts = requests.filter(request=>request.projectId === project.id && request.status === '再確認が必要').length;
+  return {version, firstChanged};
+}
+
 function showAdoption() {
   const draft = currentDraft();
-  const hasUnassignedSuppliers = draft.assignments.some(isUnassignedSupplier);
-  showDialog('採用前チェック',
-    '<div class="stack">'+notice('サンプルの正式計画に反映する操作を確認できます。','blue')+
-    table(['項目','検証結果'],[
-      row(['稼働日と前後関係',p('適合','green')]),row(['固定日程と登録占有',p('適合','green')]),
-      row(['未割当',p(hasUnassignedSuppliers ? '要確認' : 'なし',hasUnassignedSuppliers ? 'orange' : 'green')]),
-    ])+'<p class="muted">採用すると割当が仮割当になり、日程確認画面からメールを準備できます。</p></div>',
-    'サンプル案を採用','adopt');
+  if (!canOperate() || draft.status === '採用済み') return;
+  const project = currentProject();
+  const checks = checkDraft(draft,project);
+  const passed = checks.every(([,issues])=>!issues.length);
+  const version = Math.max(currentPlanVersion(project)+1,draft.version);
+  const rows = checks.map(([name,issues])=>row([name,p(issues.length ? '不適合' : '適合',issues.length ? 'red' : 'green'),
+    issues.length ? '<ul class="short-list">'+issues.map(issue=>'<li>'+esc(issue)+'</li>').join('')+'</ul>' : '—']));
+  showDialog('採用前チェック','<div class="stack">'+
+    notice(passed ? 'すべての項目が適合しました。現在計画 v'+version+' として反映できます。' :
+      '不適合の項目を修正してから、もう一度チェックしてください。',passed ? 'green' : 'red')+
+    table(['項目','検証結果','詳細'],rows)+
+    '<input type="hidden" name="projectId" value="'+esc(project.id)+'"><input type="hidden" name="version" value="'+draft.version+'">'+
+    '<p class="muted">採用後は日程確認に移動します。新規割当は仮割当、日程が変わった割当は再確認が必要になります。</p></div>',
+    'サンプル案を採用','adopt',{submitDisabled:!passed});
 }
 
 function showReschedule() {
-  const manufacturingDemo = state.project === 'b';
-  const affected = manufacturingDemo ?
-    [row(['設備工事','2026/12/10–2026/12/13','2026/12/10–2026/12/16','完了見込日の更新','—']),row(['検査','2026/12/15–2026/12/16','2026/12/17–2026/12/18','B・C 完了後','再確認が必要'])] :
-    [row(['電気配線','2026/12/14–2026/12/18','2026/12/16–2026/12/20','既存設備撤去の延期',p('再確認が必要','orange')]),
-      row(['配線試験','2026/12/19–2026/12/21','2026/12/21–2026/12/23','前置工程の変更','仮割当を確認'])];
-  showDialog('再計画の差分プレビュー',
-    '<div class="stack">'+notice('既に確認済みの旧日程は、改約が成立するまで占有を維持します。')+
-    table(['工程','現在計画','新しい案','変更理由','協力会社への影響'],affected)+
-    '<p class="muted">並行する他工程の計画と、登録済みの実績を表示上保持します。</p></div>',
-    'サンプル計画に反映','apply-reschedule');
+  if (!canOperate()) return;
+  const {draft,error} = buildRecalculatedDraft(true,'both',currentTasks());
+  state.rescheduleDraft = draft;
+  if (error) {
+    showDialog('再計画の差分プレビュー',notice(error,'red'));
+    return;
+  }
+  const project = currentProject();
+  const current = new Map(currentTasks().map(task=>[task.id,task]));
+  const rows = draft.assignments.flatMap(item=>{
+    const before = current.get(item.id);
+    const dateChanged = before.start !== item.start || before.end !== item.end;
+    const request = requests.find(request=>sameAssignment(request,project,item));
+    if (!dateChanged && (!request || request.company === item.company)) return [];
+    const impact = !item.requiresSupplier ? '—' : !item.company ? '未割当' :
+      request ? '再確認が必要' : item.company;
+    return [row([esc(item.id+' '+item.phase),spanDate(before.start,before.end),spanDate(item.start,item.end),esc(impact)])];
+  });
+  showDialog('再計画の差分プレビュー','<div class="stack">'+
+    (rows.length ? table(['工程','現在計画','新しい案','協力会社への影響'],rows) : notice('工期と登録済みの割当に変更はありません。','blue'))+
+    '<p class="muted">再計画の結果を下書きに保存して、採用前チェックに進めます。採用後も確認済みの旧日程は、改約の確認まで占有を維持します。</p></div>',
+    '再計画を下書きに反映','apply-reschedule');
 }
 
 function exportSchedule() {
@@ -429,21 +654,29 @@ function exportSchedule() {
 }
 
 function confirmation() {
-  const header = projectHeading('日程確認','メールの送信と協力会社の回答') + projectTabs('confirm');
-  const projectRequests = requests.filter(item=>item.projectId===state.project);
-  const current = projectRequests.find(item=>item.id===state.request) ?? projectRequests[0];
-  if (!current) return header+'<div class="card empty">この案件の日程確認はありません。</div>';
-  state.request=current.id;
-  const all = projectRequests.filter((item) => !state.confirmFilter || item.status === state.confirmFilter);
+  const project = currentProject();
+  const header = projectHeading('日程確認','メールの送信と協力会社の回答 · 現在計画 v'+currentPlanVersion(project)) + projectTabs('confirm');
+  const projectRequests = requests.filter(item=>item.projectId===project.id);
+  const all = projectRequests.filter(item=>!state.confirmFilter || item.status === state.confirmFilter);
+  const current = all.find(item=>item.id===state.request) ?? all[0];
+  state.request = current?.id ?? '';
+  if (!projectRequests.length) return header+'<div class="card empty">この案件の日程確認はありません。</div>';
+  const toolbar = '<div class="toolbar">'+
+    select('confirmFilter',[['','すべての状態'],'仮割当','確認依頼中','確定','再確認が必要','辞退','取消'],state.confirmFilter,'data-change="confirmation-filter" aria-label="確認状態"')+
+    '<span class="muted">'+all.length+' 工程</span></div>';
+  if (!current) return header+toolbar+'<div class="card empty">該当する工程の日程確認はありません。</div>';
+  const taskLabel = item=>item.taskId+' '+item.stage;
+  const taskOrder = new Map(currentTasks().map((task,index)=>[task.id,index]));
   const columns = [
-    ['工種 / 工程',item=>item.stage], ['協力会社',item=>item.company], ['作業日程',item=>item.days],
+    ['工程',item=>taskOrder.get(item.taskId)], ['協力会社',item=>item.company], ['作業日程',item=>item.days],
     ['確認状態',item=>item.status], ['メール',item=>item.mail],
   ];
   const tone = (status) => ({ 確定:'green', 再確認が必要:'orange', 確認依頼中:'blue', 辞退:'red', 取消:'red' })[status] || '';
   const candidate = current.previous && !current.released;
-  const detail = '<div class="pad stack"><dl class="detail-grid">'+pair('工事',current.project)+pair('工程',current.stage)+
+  const detail = '<div class="pad stack"><dl class="detail-grid">'+pair('案件',projectReference(project))+pair('協力会社',current.company)+
     pair('作業日程',current.days)+pair('メール',current.mail)+
-    (current.previous ? pair('旧日程',current.previous + (candidate ? '（占有中）' : '（解放済み）')) : '')+'</dl>'+
+    (current.previous ? pair('旧日程',(current.previousCompany && current.previousCompany !== current.company ? current.previousCompany+' · ' : '')+
+      current.previous + (candidate ? '（占有中）' : '（解放済み）')) : '')+'</dl>'+
     actions(
       button(current.mail==='送信失敗' ? '再送内容を確認' : 'メールをプレビュー','mail-preview','primary','',current.mail==='送信済み'),
       button('回答を登録','reply-dialog','', '',current.mail!=='送信済み' || ['辞退','取消','確定'].includes(current.status)),
@@ -452,12 +685,10 @@ function confirmation() {
     '<div class="detail-section"><h3>連絡履歴</h3>' +
     (current.history.length ? sortedTable('contact-history',['日時（JST）','操作','内容'],current.history) : '<p class="muted">履歴はありません</p>')+
     '</div></div>';
-  return header+
-    '<div class="toolbar">'+ select('confirmFilter',[['','すべての状態'],'仮割当','確認依頼中','確定','再確認が必要','辞退','取消'],state.confirmFilter,'data-change="confirmation-filter" aria-label="確認状態"')+
-    '<span class="muted">'+all.length+' 件</span></div><div class="split equal"><div class="card">' +
+  return header+toolbar+'<div class="split equal"><div class="card">' +
     sortedTable('confirmation',columns,all,(item)=>row([
-      rowLink(item.stage,'request',item.id),esc(item.company),esc(item.days),p(item.status,tone(item.status)),p(item.mail,item.mail==='送信失敗' ? 'red' : '')
-    ],item.id===current.id))+'</div>'+panel(current.company,detail,p(current.status,tone(current.status)))+'</div>';
+      rowLink(taskLabel(item),'request',item.id),esc(item.company),esc(item.days),p(item.status,tone(item.status)),p(item.mail,item.mail==='送信失敗' ? 'red' : '')
+    ],item.id===current.id))+'</div>'+panel(taskLabel(current),detail,p(current.status,tone(current.status)))+'</div>';
 }
 function showMail() {
   const current = requests.find((item) => item.id===state.request);
@@ -467,7 +698,8 @@ function showMail() {
   const body = current.company+' ご担当者様\n\n'+current.project+' の '+current.stage+' について、下記日程のご確認をお願いします。\n\n作業期間：'+current.days+
     '\n作業場所：東京都（案件詳細参照）\n'+(current.previous ? '旧日程：'+current.previous+'\n' : '')+'\nご対応可否を本メールへの返信でお知らせください。';
   showDialog('日程確認メールのプレビュー',
-    '<div class="stack"><dl class="detail-grid">'+pair('宛先',company?.email || 'supplier@example.com')+pair('返信先','schedule@example.com')+pair('件名',subject)+
+    '<div class="stack"><dl class="detail-grid">'+pair('案件',projectReferenceById(current.projectId,current.project))+
+    pair('宛先',company?.email || 'supplier@example.com')+pair('返信先','schedule@example.com')+pair('件名',subject)+
     '</dl><div class="mail-body">'+esc(body)+'</div>'+notice('画面確認用の送信を記録します。','blue')+'</div>',
     '送信を記録','send-mail');
 }
@@ -476,13 +708,13 @@ function suppliers() {
   const company = companies.find((item)=>item.id===state.company) || companies[0];
   const filtered = companies.filter((item)=>[item.name,item.skill,item.region].some((value)=>value.includes(state.companyQuery)));
   const columns = [
-    ['会社',item=>item.name], ['工種',item=>item.skill], ['対応エリア',item=>item.region], ['評価',item=>Number.parseFloat(item.rating)],
+    ['会社番号',companyNumber], ['会社',item=>item.name], ['工種',item=>item.skill], ['対応エリア',item=>item.region], ['評価',item=>Number.parseFloat(item.rating)],
   ];
   let detail;
   if (state.companyTab === 'availability') {
     const slots = [
-      ['2026/12/13 – 2026/12/17','東京オフィス改装','旧日程・占有中','orange'],
-      ['2026/12/15 – 2026/12/16','横浜物流倉庫 設備更新','仮割当','blue'],
+      ['2026/12/13 – 2026/12/17',projectReferenceById('a','東京オフィス改装'),'旧日程・占有中','orange'],
+      ['2026/12/15 – 2026/12/16',projectReferenceById('c','横浜物流倉庫 設備更新'),'仮割当','blue'],
       ['2026/12/26 – 2026/12/27','年末休業','対応不可'],
     ];
     if (company.unavailable) {
@@ -495,17 +727,17 @@ function suppliers() {
   } else if (state.companyTab === 'reviews') {
     detail = '<div class="stack"><p>総合評価　<strong>'+esc(company.rating)+'</strong></p>'+
       (company.rating === '評価なし' ? '<p class="muted">評価記録はありません。</p>' : sortedTable('supplier-reviews',['案件','品質','納期','連絡'],[
-        ['本社フロア 更新工事',5,4,5],['品川 設備改善',5,5,5],
+        [projectReferenceById('f','本社フロア 更新工事'),5,4,5],['品川 設備改善',5,5,5],
       ])) + actions(button('評価を登録','review-dialog','small'))+'</div>';
   } else {
-    detail = '<div class="stack"><dl class="detail-grid">'+pair('会社番号',company.id)+pair('工種',company.skill)+pair('対応エリア',company.region)+
+    detail = '<div class="stack"><dl class="detail-grid">'+pair('会社番号',companyNumber(company))+pair('工種',company.skill)+pair('対応エリア',company.region)+
       pair('対応形態',company.remote)+pair('窓口',company.contact)+pair('メール',company.email)+'</dl>'+
       (isAdmin() ? actions(button('会社情報を編集','supplier-edit','small')) : '')+'</div>';
   }
   return heading('協力会社','工種、営業地域、占有日程と評価',isAdmin() ? button('＋ 協力会社を登録','supplier-add','primary') : '')+
     '<form class="toolbar" data-form="company-filter"><input type="search" name="query" aria-label="会社名・工種・地域" placeholder="会社名・工種・地域" value="'+esc(state.companyQuery)+'"><button class="btn">検索</button></form>'+
     '<div class="split equal"><div class="card">'+sortedTable('suppliers',columns,filtered,(entry)=>row([
-      rowLink(entry.name,'company',entry.id),esc(entry.skill),esc(entry.region),esc(entry.rating)
+      esc(companyNumber(entry)),rowLink(entry.name,'company',entry.id),esc(entry.skill),esc(entry.region),esc(entry.rating)
     ],entry.id===company.id))+'</div>'+panel(company.name,'<div class="pad">'+
     tabs([['profile','基本情報'],['availability','日程・占有'],['reviews','評価']],state.companyTab,'company-tab')+detail+'</div>')+'</div>';
 }
